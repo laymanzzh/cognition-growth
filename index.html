@@ -170,7 +170,7 @@ const el = (html)=>{const d=document.createElement('div');d.innerHTML=html.trim(
 const pad = n=>String(n).padStart(2,'0');
 const iso = d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const KEY = 'cog_growth_v1';
-const BUILD = 'v2.1 · 11/26';
+const BUILD = 'v2.2 · 12/01';
 const today = ()=>iso(new Date());
 function dateAdd(str,n){const d=new Date(str+'T00:00:00');d.setDate(d.getDate()+n);return iso(d);}
 function diffDays(a,b){return Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5);}
@@ -268,17 +268,56 @@ function restoreFromCookie(){
     S=Object.assign({},S,obj);save();return true;
   }catch(e){return false;}
 }
-function D(){
-  const k=today();
-  const r=S.daily[k]||(S.daily[k]={w:{},s:{},enDone:false,aiDone:false,aiOk:0,fitDone:false,fitOk:0,finDone:false,finOk:0});
+function recOf(date){
+  const r=S.daily[date]||(S.daily[date]={w:{},s:{},enDone:false,aiDone:false,aiOk:0,fitDone:false,fitOk:0,finDone:false,finOk:0});
   r.w=r.w||{};r.s=r.s||{};
   return r;
 }
+function D(){return recOf(today());}
+/* 补学：makeup={date:'YYYY-MM-DD', k:'en'|'ai'|'fit'|'fin'} */
+let makeup=null;
+function DE(){return (makeup&&makeup.k==='en')?recOf(makeup.date):D();}
+function DC(k){return (makeup&&makeup.k===k)?recOf(makeup.date):D();}
+/* 当前学习目标日的 dayNo（补学时指向被补的那天） */
+function baseDay(){return diffDays(S.start,makeup?makeup.date:today())+1;}
+function targetDate(){return makeup?makeup.date:today();}
 /* 今日英语完成判定：词 + 句掌握数达到 30 即视为完成 */
 function checkEnDone(){
-  const d=D();
+  const d=DE();
   const n=Object.keys(d.w||{}).length+Object.keys(d.s||{}).length;
-  if(n>=30&&!d.enDone){d.enDone=true;save();toast('英语模块今日完成 ✓');}
+  if(n>=30&&!d.enDone){
+    d.enDone=true;save();
+    if(markupClean()){toast('这一天已补全 ✓');render();return;}
+    toast(makeup&&makeup.k==='en'?'英语补学完成 ✓':'英语模块今日完成 ✓');
+  }
+}
+/* ===== 遗留学习：没学完的历史日期 ===== */
+function lgSettled(){S.lgSkip=S.lgSkip||{};return S.lgSkip;}
+function dayMissing(date){
+  const r=S.daily[date];
+  const miss=[];
+  if(!r||!r.enDone)miss.push('en');
+  if(!r||!r.aiDone)miss.push('ai');
+  if(!r||!r.fitDone)miss.push('fit');
+  if(!r||!r.finDone)miss.push('fin');
+  return miss;
+}
+/* 补学完成后自动退出补学：这一天补全了就不再挂在遗留里 */
+function markupClean(){
+  if(!makeup)return false;
+  if(dayMissing(makeup.date).length)return false;
+  makeup=null;
+  return true;
+}
+function legacyList(){
+  const out=[],skip=lgSettled(),n=Math.min(dayNo()-1,60);
+  for(let i=1;i<=n;i++){
+    const d=dateAdd(today(),-i);
+    if(skip[d])continue;
+    const m=dayMissing(d);
+    if(m.length)out.push({date:d,day:diffDays(S.start,d)+1,miss:m});
+  }
+  return out;
 }
 function dayNo(){return diffDays(S.start,today())+1;}
 function streak(){
@@ -391,11 +430,12 @@ function wheel(arr,n,start){
   return out;
 }
 function todayWords(){
-  const ex=EX(), b=dayNo()-1;
+  const make=(makeup&&makeup.k==='en');
+  const ex=EX(), b=baseDay()-1, off=make?0:ex.en;
   return {
-    daily: wheel(DAILY_WORDS,20,b*20+ex.en*20),
-    ai:    wheel(AI_WORDS,10,b*10+ex.en*10),
-    sent:  wheel(DAILY_SENTENCES,10,b*10+ex.en*10)
+    daily: wheel(DAILY_WORDS,20,b*20+off*20),
+    ai:    wheel(AI_WORDS,10,b*10+off*10),
+    sent:  wheel(DAILY_SENTENCES,10,b*10+off*10)
   };
 }
 function todaySent(){return todayWords().sent;}
@@ -404,11 +444,11 @@ function lesson(pool){
   return pool[n%pool.length];
 }
 function courseDone(k){
-  const d=D();
+  const d=DC(k);
   return k==='ai'?d.aiDone:k==='fit'?d.fitDone:d.finDone;
 }
 function courseOk(k){
-  const d=D();
+  const d=DC(k);
   return k==='ai'?d.aiOk:k==='fit'?d.fitOk:d.finOk;
 }
 
@@ -427,20 +467,37 @@ let enGroup='daily'; // daily | ai | sent
 let flashIdx=0, writingIdx=0;
 
 function go(k){
+  const kmap={english:'en',ai:'ai',fitness:'fit',finance:'fin'};
+  if(makeup&&kmap[k]!==makeup.k)makeup=null;   // 切到别的模块就退出补学
   route=k;enMode='list';
   try{history.replaceState(null,'','#'+k);}catch(e){}
   window.scrollTo(0,0);render();
 }
 function roundNo(sp){return Math.floor((dayNo()-1)/sp)+1;}
+const MODN={en:'英语',ai:'AI',fit:'健身',fin:'金融'};
+/* 补学提示条 */
+function mkBar(){
+  if(!makeup)return '';
+  const md=makeup.date.slice(5).replace('-','/');
+  return `<div class="card" style="background:rgba(247,144,9,.10);border:1px solid rgba(247,144,9,.28);padding:12px 14px;margin-bottom:12px">
+    <div class="row">
+      <div style="flex:1;min-width:0">
+        <div class="sm" style="font-weight:700">补学 · ${md}（第 ${baseDay()} 天）</div>
+        <div class="tiny muted" style="margin-top:3px">你在补 ${MODN[makeup.k]}，完成会计入那一天</div>
+      </div>
+      <button class="btn btn-ghost btn-sm" data-mkend="1">回到今日</button>
+    </div>
+  </div>`;
+}
 function render(){
   $('#tabs').innerHTML=TABS.map(t=>`<button class="${route===t.k?'on':''}" data-go="${t.k}"><i>${t.i}</i>${t.t}</button>`).join('');
   $('#tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.go));
   const v=$('#view');
   if(route==='today')v.innerHTML=viewToday();
-  else if(route==='english')v.innerHTML=viewEnglish();
-  else if(route==='ai')v.innerHTML=viewCourse('ai');
-  else if(route==='fitness')v.innerHTML=viewCourse('fit');
-  else if(route==='finance')v.innerHTML=viewCourse('fin');
+  else if(route==='english')v.innerHTML=mkBar()+viewEnglish();
+  else if(route==='ai')v.innerHTML=mkBar()+viewCourse('ai');
+  else if(route==='fitness')v.innerHTML=mkBar()+viewCourse('fit');
+  else if(route==='finance')v.innerHTML=mkBar()+viewCourse('fin');
   else v.innerHTML=viewMe();
   bindView();
 }
@@ -456,7 +513,7 @@ body_night();
 
 /* ============ 今日 ============ */
 function viewToday(){
-  const d=D(), w=d.w||{}, tw=todayWords();
+  const d=D(), w=d.w||{}, tw=todayWords(), lg=legacyList();
   const learnedW=Object.keys(w).length, learnedS=Object.keys(d.s||{}).length;
   const total=40, learned=learnedW+learnedS;
   const doneCount=[d.enDone,d.aiDone,d.fitDone,d.finDone].filter(Boolean).length;
@@ -468,7 +525,7 @@ function viewToday(){
     {k:'fitness',c:'var(--fit)',i:'💪',n:'健身',s:d.fitDone?'今日已完成':'1 节新课',p:d.fitDone?1:0},
     {k:'finance',c:'var(--fin)',i:'📈',n:'金融',s:d.finDone?'今日已完成':'1 节新课',p:d.finDone?1:0}
   ];
-  const aiL=lesson(AI_LESSONS), fitL=lesson(FIT_LESSONS), finL=lesson(FIN_LESSONS);
+  const aiL=lessonFor('ai'), fitL=lessonFor('fit'), finL=lessonFor('fin');
   return `
   <div class="hero">
     <div class="row">
@@ -499,6 +556,25 @@ function viewToday(){
         <div class="prog" style="margin-top:12px"><i style="width:${Math.round(m.p*100)}%;background:${m.c}"></i></div>
       </div>`).join('')}
   </div>
+
+  ${lg.length?`
+  <h2 class="sec">遗留学习（${lg.length} 天）</h2>
+  <div class="card" style="padding:2px 16px">
+    ${lg.slice(0,6).map(x=>`
+      <div style="padding:13px 0;border-bottom:1px solid var(--line)">
+        <div class="row">
+          <div style="flex:1;min-width:0">
+            <div class="sm" style="font-weight:700">${x.date.slice(5).replace('-','/')} · 第 ${x.day} 天</div>
+            <div class="tiny muted" style="margin-top:3px">还差 ${x.miss.length} 项：${x.miss.map(k=>MODN[k]).join(' · ')}</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" data-lgskip="${x.date}">忽略</button>
+        </div>
+        <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          ${x.miss.map(k=>`<button class="chip" data-lgb="${x.date}|${k}">补${MODN[k]}</button>`).join('')}
+        </div>
+      </div>`).join('')}
+    ${lg.length>6?`<div class="tiny muted" style="padding:11px 0">还有 ${lg.length-6} 天更早的遗留，补完上面的会继续显示。</div>`:''}
+  </div>`:''}
 
   <h2 class="sec">今天的学习内容（已为你生成）</h2>
   <div class="card">
@@ -538,22 +614,22 @@ function viewToday(){
 
 /* ============ 英语 ============ */
 function viewEnglish(){
-  const d=D(), tw=todayWords();
+  const d=DE(), tw=todayWords();
   if(enMode==='read')return viewRead();
   if(enMode==='write')return viewWrite();
   if(enMode==='blank')return viewBlank();
   const learned=Object.keys(d.w||{}).length;
   const sDone=Object.keys(d.s||{}).length;
   const ex=EX();
-  const wordTarget=30+ex.en*30, sentTarget=10+ex.en*10;
+  const wordTarget=30+(makeup?0:ex.en*30), sentTarget=10+(makeup?0:ex.en*10);
   const seenN=Object.keys(S.seen||{}).length;
   const dayP=Math.min(100,Math.round(dayNo()/365*100));
   const planCard=`
   <div class="card" style="background:linear-gradient(135deg,rgba(91,108,255,.09),rgba(139,92,246,.09));border:1px solid rgba(91,108,255,.15)">
     <div class="row">
       <div style="flex:1;min-width:0">
-        <div class="tiny muted">雅思 6 分 · 一年规划</div>
-        <div class="bold" style="font-size:14px;margin-top:6px">${ex.en>0?'加练第 '+ex.en+' 组':'今日'} · ${enGroup==='sent'?'句子 10':(enGroup==='ai'?'AI 单词 10':'日常单词 20')}</div>
+        <div class="tiny muted">${makeup?('补学 · '+makeup.date.slice(5).replace('-','/')):'雅思 6 分 · 一年规划'}</div>
+        <div class="bold" style="font-size:14px;margin-top:6px">${makeup?'本组':(ex.en>0?'加练第 '+ex.en+' 组':'今日')} · ${enGroup==='sent'?'句子 10':(enGroup==='ai'?'AI 单词 10':'日常单词 20')}</div>
       </div>
       <span class="pill pri">DAY ${dayNo()}/365</span>
     </div>
@@ -562,8 +638,8 @@ function viewEnglish(){
       <span>已掌握 ${seenN} / 6000</span><div class="spacer"></div><span>词库 ${DAILY_WORDS.length} 词</span>
     </div>
     <div class="row" style="margin-top:14px;gap:8px;justify-content:flex-end">
-      <button class="btn btn-soft btn-sm" id="plusEn">＋ 加练一组</button>
-      ${ex.en>0?`<button class="btn btn-ghost btn-sm" id="backEn">↩ 今日组</button>`:''}
+      ${makeup?'':`<button class="btn btn-soft btn-sm" id="plusEn">＋ 加练一组</button>`}
+      ${(!makeup&&ex.en>0)?`<button class="btn btn-ghost btn-sm" id="backEn">↩ 今日组</button>`:''}
     </div>
   </div>`;
   const groupBar=`
@@ -579,7 +655,7 @@ function viewEnglish(){
     <div class="card">
       <div class="row">
         <div style="flex:1;min-width:0">
-          <div class="bold" style="font-size:15px">今日句子 ${sDone}/${sentTarget}</div>
+          <div class="bold" style="font-size:15px">${makeup?'本组句子':'今日句子'} ${sDone}/${sentTarget}</div>
           <div class="tiny muted" style="margin-top:3px">先听整句 → 跟读 → 再做填空，顺序别跳</div>
         </div>
       </div>
@@ -615,7 +691,7 @@ function viewEnglish(){
   <div class="card">
     <div class="row">
       <div style="flex:1;min-width:0">
-        <div class="bold" style="font-size:15px">今日已掌握 ${learned}/${wordTarget}</div>
+        <div class="bold" style="font-size:15px">${makeup?'本组已掌握':'今日已掌握'} ${learned}/${wordTarget}</div>
         <div class="tiny muted" style="margin-top:3px">${roundNo(10)>1?'第 '+roundNo(10)+' 轮复习 · ':''}点卡片听发音，右侧圆圈标记「已认识」</div>
       </div>
     </div>
@@ -650,7 +726,7 @@ function viewEnglish(){
 }
 
 function viewRead(){
-  const d=D(), tw=todayWords();
+  const d=DE(), tw=todayWords();
   const isS = enGroup==='sent';
   const list = isS? tw.sent : (enGroup==='daily'? tw.daily : tw.ai);
   flashIdx=Math.min(flashIdx,list.length-1);
@@ -689,7 +765,7 @@ function viewRead(){
 }
 
 function viewWrite(){
-  const d=D(), tw=todayWords();
+  const d=DE(), tw=todayWords();
   const list = (enGroup==='daily'? tw.daily : tw.ai);
   writingIdx=Math.min(writingIdx,list.length-1);
   const w=list[writingIdx];
@@ -757,12 +833,13 @@ const C = {
 };
 function lessonStep(k){const ex=EX();return k==='ai'?ex.ai:k==='fit'?ex.fit:ex.fin;}
 function skipMap(){S.skip=S.skip||{};return S.skip;}
-/* 排课：从「第 dayNo 天」开始，跳过已加练学过的课；加练则向后顺延 step 节 */
+/* 排课：从「当天是第几天」开始，跳过已加练学过的课；加练则向后顺延 step 节 */
 function lessonIdx(k){
   const p=C[k].pool(), skip=skipMap(), step=lessonStep(k);
-  const base=(dayNo()-1)%p.length;
-  if(step>0)return (base+step)%p.length;
-  let idx=base, g=0;
+  const base=((makeup&&makeup.k===k)?baseDay():dayNo())-1;
+  const bi=base%p.length;
+  if(step>0)return (bi+step)%p.length;
+  let idx=bi, g=0;
   while(skip[k+':'+idx]&&g<p.length){idx=(idx+1)%p.length;g++;}
   return idx;
 }
@@ -776,15 +853,15 @@ function viewCourse(k){
     <div class="row">
       <div style="flex:1">
         <div class="tiny muted">${C[k].intro}</div>
-        <div class="bold" style="font-size:14px;margin-top:6px">${step>0?'加练第 '+step+' 节':'今日第 '+(idx+1)+' 节'} · ${L.lv}${roundNo(pool.length)>1?' · 第 '+roundNo(pool.length)+' 轮':''}</div>
+        <div class="bold" style="font-size:14px;margin-top:6px">${(makeup&&makeup.k===k)?('补学 · '+makeup.date.slice(5).replace('-','/')):(step>0?'加练第 '+step+' 节':'今日第 '+(idx+1)+' 节')} · ${L.lv}${roundNo(pool.length)>1?' · 第 '+roundNo(pool.length)+' 轮':''}</div>
       </div>
       ${done?'<span class="pill" style="background:rgba(18,183,106,.14);color:var(--ok)">已完成</span>':'<span class="pill pri">待学习</span>'}
     </div>
     <div class="row" style="margin-top:14px;gap:8px;justify-content:flex-end">
-      <button class="btn btn-soft btn-sm" id="plusCourse">＋ 加练一节</button>
-      ${step>0?`<button class="btn btn-ghost btn-sm" id="backCourse">↩ 回到今日课</button>`:''}
+      ${(makeup&&makeup.k===k)?'':`<button class="btn btn-soft btn-sm" id="plusCourse">＋ 加练一节</button>`}
+      ${(!(makeup&&makeup.k===k)&&step>0)?`<button class="btn btn-ghost btn-sm" id="backCourse">↩ 回到今日课</button>`:''}
     </div>
-    ${step>0?'<div class="tiny muted" style="margin-top:8px">加练过的课不会再排进后面的日程，学完直接顺延到下一节。</div>':''}
+    ${(makeup&&makeup.k===k)?'<div class="tiny muted" style="margin-top:8px">补的是这天没学完的课，完成会计入那一天。</div>':(step>0?'<div class="tiny muted" style="margin-top:8px">加练过的课不会再排进后面的日程，学完直接顺延到下一节。</div>':'')}
   </div>
 
   <div class="card">
@@ -941,6 +1018,23 @@ function bindView(){
   $('#view').querySelectorAll('[data-say]').forEach(n=>n.onclick=(e)=>{e.stopPropagation();speak(n.dataset.say);});
   $('#view').querySelectorAll('[data-acc]').forEach(n=>n.onclick=()=>n.classList.toggle('open'));
 
+  // 遗留学习：补某一天的某个模块
+  $('#view').querySelectorAll('[data-lgb]').forEach(n=>n.onclick=()=>{
+    const p=n.dataset.lgb.split('|'), d=p[0], k=p[1];
+    makeup={date:d,k:k};
+    flashIdx=0;writingIdx=0;enMode='list';
+    const to=k==='en'?'english':k==='ai'?'ai':k==='fit'?'fitness':'finance';
+    go(to);
+    toast('进入补学：'+d.slice(5).replace('-','/')+' 的'+MODN[k]);
+  });
+  $('#view').querySelectorAll('[data-lgskip]').forEach(n=>n.onclick=(e)=>{
+    e.stopPropagation();
+    lgSettled()[n.dataset.lgskip]=1;save();render();
+    toast('已忽略这一天的遗留');
+  });
+  const mkEnd=$('#view').querySelector('[data-mkend]');
+  if(mkEnd)mkEnd.onclick=()=>{makeup=null;enMode='list';render();toast('回到今日学习');};
+
   const checkin=$('#checkin'); if(checkin)checkin.onclick=()=>{
     const d=D();
     const done=[d.enDone,d.aiDone,d.fitDone,d.finDone].filter(Boolean).length;
@@ -976,7 +1070,7 @@ function bindView(){
     };
     $('#view').querySelectorAll('[data-mark]').forEach(n=>n.onclick=(e)=>{
       e.stopPropagation();
-      const w=n.dataset.mark, d=D();
+      const w=n.dataset.mark, d=DE();
       if(d.w[w]){delete d.w[w];}else{d.w[w]=1;S.seen[w]=1;speak(w);}
       save();checkEnDone();render();
     });
@@ -998,7 +1092,7 @@ function bindView(){
     };
     $('#view').querySelectorAll('[data-smk]').forEach(n=>n.onclick=(e)=>{
       e.stopPropagation();
-      const s=todayWords().sent[+n.dataset.smk], d=D();
+      const s=todayWords().sent[+n.dataset.smk], d=DE();
       if(d.s[s[0]]){delete d.s[s[0]];}else{d.s[s[0]]=1;S.sent[s[0]]=1;speak(s[0],0.9);}
       save();checkEnDone();render();
     });
@@ -1054,7 +1148,7 @@ function bindView(){
         }
         if(bs>=pass){
           hint.innerHTML=`<span class="res-ok">${isS?'这句过了！':'很标准！'}</span> ${Math.round(bs*100)} 分`;
-          const d=D(),w=list[flashIdx][0];
+          const d=DE(),w=list[flashIdx][0];
           if(isS){d.s[w]=1;S.sent[w]=1;}else{d.w[w]=1;S.seen[w]=1;}
           save();checkEnDone();
         }else if(bs>=near){
@@ -1100,7 +1194,7 @@ function bindView(){
       if(!v){hint.innerHTML='<span class="muted">先写一个答案吧</span>';return;}
       if(v===w[0].toLowerCase()){
         hint.innerHTML='<span class="res-ok">正确！</span> '+w[0]+' · '+w[2];
-        const d=D(),k=w[0];d.w[k]=1;S.seen[k]=1;delete S.wrong[v];save();checkEnDone();
+        const d=DE(),k=w[0];d.w[k]=1;S.seen[k]=1;delete S.wrong[v];save();checkEnDone();
         setTimeout(()=>{if(writingIdx<list.length-1){writingIdx++;render();}},900);
       }else{
         hint.innerHTML='<span class="res-bad">拼写不对</span> 正确写法是 <b>'+w[0]+'</b>';
@@ -1124,7 +1218,7 @@ function bindView(){
       if(!v){hint.innerHTML='<span class="muted">先填空吧</span>';return;}
       if(v===kw.toLowerCase()){
         hint.innerHTML='<span class="res-ok">填对了！</span> '+w[0];
-        const d=D();d.s[w[0]]=1;S.sent[w[0]]=1;save();checkEnDone();
+        const d=DE();d.s[w[0]]=1;S.sent[w[0]]=1;save();checkEnDone();
         setTimeout(()=>{if(writingIdx<list.length-1){writingIdx++;render();}},1000);
       }else{
         hint.innerHTML='<span class="res-bad">不对</span> 正确答案是 <b>'+kw+'</b>';
@@ -1141,13 +1235,14 @@ function bindView(){
   if(md&&['ai','fitness','finance'].includes(route)){
     const k=route==='ai'?'ai':route==='fitness'?'fit':'fin';
     md.onclick=()=>{
-      const d=D();
+      const d=DC(k);
       if(k==='ai'){d.aiDone=true;d.aiOk=(d.aiOk||0)+1;}
       else if(k==='fit'){d.fitDone=true;d.fitOk=(d.fitOk||0)+1;}
       else{d.finDone=true;d.finOk=(d.finOk||0)+1;}
       save();
-      const h=$('#hint');if(h)h.innerHTML='<span class="res-ok">已记录</span> 本节完成，计入今日进度';
-      toast('本节已完成，计入打卡');
+      if(markupClean()){toast('这一天已补全 ✓');render();return;}
+      const h=$('#hint');if(h)h.innerHTML='<span class="res-ok">已记录</span> 本节完成，计入进度';
+      toast((makeup&&makeup.k===k)?'补学完成 ✓':'本节已完成，计入打卡');
     };
   }
 
@@ -1164,11 +1259,13 @@ function bindView(){
         opts.dataset.done='1';
         b.classList.add('ok');
         $('#hint').innerHTML='<span class="res-ok">答对了 ✓</span> 「'+L.sum+'」';
-        const d=D();
+        const d=DC(k);
         if(k==='ai'){d.aiDone=true;d.aiOk=(d.aiOk||0)+1;}
         else if(k==='fit'){d.fitDone=true;d.fitOk=(d.fitOk||0)+1;}
         else{d.finDone=true;d.finOk=(d.finOk||0)+1;}
-        save();toast('本节已完成，计入打卡');
+        save();
+        if(markupClean()){toast('这一天已补全 ✓');render();return;}
+        toast((makeup&&makeup.k===k)?'补学完成 ✓':'本节已完成，计入打卡');
       }else{
         b.classList.add('no');
         opts.querySelectorAll('.opt')[L.q.a].classList.add('ok');
