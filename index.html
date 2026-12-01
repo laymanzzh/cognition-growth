@@ -560,6 +560,10 @@ function viewToday(){
   ${lg.length?`
   <h2 class="sec">遗留学习（${lg.length} 天）</h2>
   <div class="card" style="padding:2px 16px">
+    <div class="row" style="padding:11px 0 3px;gap:8px">
+      <div class="tiny muted" style="flex:1">没学完的日子都留在这里，随时可以回去补</div>
+      <button class="btn btn-ghost btn-sm" data-lgskipall="1">全部忽略</button>
+    </div>
     ${lg.slice(0,6).map(x=>`
       <div style="padding:13px 0;border-bottom:1px solid var(--line)">
         <div class="row">
@@ -1034,6 +1038,12 @@ function bindView(){
   });
   const mkEnd=$('#view').querySelector('[data-mkend]');
   if(mkEnd)mkEnd.onclick=()=>{makeup=null;enMode='list';render();toast('回到今日学习');};
+  const lgAll=$('#view').querySelector('[data-lgskipall]');
+  if(lgAll)lgAll.onclick=(e)=>{
+    e.stopPropagation();
+    const s=lgSettled();legacyList().forEach(x=>s[x.date]=1);save();render();
+    toast('已忽略全部遗留');
+  };
 
   const checkin=$('#checkin'); if(checkin)checkin.onclick=()=>{
     const d=D();
