@@ -170,7 +170,7 @@ const el = (html)=>{const d=document.createElement('div');d.innerHTML=html.trim(
 const pad = n=>String(n).padStart(2,'0');
 const iso = d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const KEY = 'cog_growth_v1';
-const BUILD = 'v2.2 · 12/01';
+const BUILD = 'v2.3 · 12/04';
 const today = ()=>iso(new Date());
 function dateAdd(str,n){const d=new Date(str+'T00:00:00');d.setDate(d.getDate()+n);return iso(d);}
 function diffDays(a,b){return Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5);}
@@ -189,6 +189,12 @@ function load(){
   }
   if(!s||!s.start){s={start:today(),nick:'学习者',daily:{},seen:{},wrong:{},night:false,goals:{en:true,ai:true,fit:true,fin:true}};}
   s.daily=s.daily||{};s.seen=s.seen||{};s.wrong=s.wrong||{};s.sent=s.sent||{};
+  s.wb=s.wb||{};
+  // 老版「错词本」迁移成错题本
+  if(!s.wbMig){
+    Object.keys(s.wrong).forEach(k=>{const w=s.wrong[k];if(w&&!s.wb['w:'+w])s.wb['w:'+w]={kind:'w',ref:w,label:'',n:1,at:Date.now()};});
+    s.wbMig=1;
+  }
   return s;
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){updateCookieBackup(S);scheduleBackup();}}
@@ -498,11 +504,13 @@ function render(){
   else if(route==='ai')v.innerHTML=mkBar()+viewCourse('ai');
   else if(route==='fitness')v.innerHTML=mkBar()+viewCourse('fit');
   else if(route==='finance')v.innerHTML=mkBar()+viewCourse('fin');
+  else if(route==='exam')v.innerHTML=viewExam();
+  else if(route==='wrong')v.innerHTML=viewWrong();
   else v.innerHTML=viewMe();
   bindView();
 }
 function topBar(){
-  const titles={today:'今日学习',english:'英语',ai:'AI 知识',fitness:'健身',finance:'金融',me:'我的'};
+  const titles={today:'今日学习',english:'英语',ai:'AI 知识',fitness:'健身',finance:'金融',me:'我的',exam:'考试',wrong:'错题练习'};
   $('#topbar').innerHTML=`<div><div class="ttl">${titles[route]}</div>
     <div class="sub">第 ${dayNo()} 天 · 连续打卡 ${streak()} 天</div></div>
     <button class="icon-btn" id="nightBtn">${S.night?'☀️':'🌙'}</button>`;
@@ -555,6 +563,26 @@ function viewToday(){
         </div>
         <div class="prog" style="margin-top:12px"><i style="width:${Math.round(m.p*100)}%;background:${m.c}"></i></div>
       </div>`).join('')}
+  </div>
+
+  <h2 class="sec">考试与错题</h2>
+  <div class="card tap" data-go="exam" style="${examDue()?'background:rgba(247,144,9,.08);border:1px solid rgba(247,144,9,.26)':''}">
+    <div class="row">
+      <div style="flex:1;min-width:0">
+        <div class="bold sm">${examDue()?'本周考试还没做':'考试已达标'}</div>
+        <div class="tiny muted" style="margin-top:3px">${(S.exam&&S.exam.last)?('上次 '+S.exam.score+' 分 · '+(examDue()?'本周还没考，记得考一次':('距下次考试还有 '+examLeft()+' 天'))):'每周至少一次，10 题：英语 90% + 课程 10%'}</div>
+      </div>
+      <div class="pill ${examDue()?'':'pri'}">${examDue()?'去考试':'看看'}</div>
+    </div>
+  </div>
+  <div class="card tap" data-go="wrong" style="margin-top:10px">
+    <div class="row">
+      <div style="flex:1;min-width:0">
+        <div class="bold sm">错题本 ${wbCount()} 道</div>
+        <div class="tiny muted" style="margin-top:3px">${wbCount()?'做一次错误复习，答对就消掉':'还没有错题，默写或考试答错会自动收集'}</div>
+      </div>
+      <div class="pill pri">${wbCount()?'去复习':'查看'}</div>
+    </div>
   </div>
 
   ${lg.length?`
@@ -906,12 +934,227 @@ function viewCourse(k){
   `;
 }
 
+/* ============ 错题本 & 考试 ============ */
+function rnd(n){return Math.floor(Math.random()*n);}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=rnd(i+1);const t=a[i];a[i]=a[j];a[j]=t;}return a;}
+function pickN(arr,n,not){const p=arr.filter(x=>x!==not);shuffle(p);return p.slice(0,n);}
+
+function WB(){S.wb=S.wb||{};return S.wb;}
+function wbAdd(kind,ref,label){
+  const id=kind+':'+String(ref);
+  const b=WB();
+  if(b[id]){b[id].n=(b[id].n||1)+1;b[id].at=Date.now();}
+  else b[id]={kind:kind,ref:String(ref),label:label||'',n:1,at:Date.now()};
+  save();
+}
+function wbDel(id){const b=WB();if(b[id]){delete b[id];save();return true;}return false;}
+function wbList(){return Object.keys(WB()).map(id=>Object.assign({id:id},WB()[id])).sort((a,b)=>(b.at||0)-(a.at||0));}
+function wbCount(){return Object.keys(WB()).length;}
+
+function allWords(){return DAILY_WORDS.concat(AI_WORDS);}
+/* 选项池去重：同一个词不能既当正确答案又当干扰项，否则一道题里会出现两个一样的选项 */
+function qOpts(correct,n){
+  const pool=[];
+  allWords().forEach(x=>{const w=x[0];if(w!==correct&&pool.indexOf(w)<0)pool.push(w);});
+  const others=pickN(pool,n,correct);
+  return shuffle([correct].concat(others));
+}
+function qWord(ref){
+  const w=allWords().find(x=>x[0]===ref);
+  if(!w)return null;
+  const opts=qOpts(ref,3);
+  return {id:'w:'+ref,kind:'w',ref:ref,q:'「'+w[2]+'」对应哪个单词？',o:opts,a:opts.indexOf(ref),say:ref};
+}
+function qSent(ref){
+  const s=DAILY_SENTENCES.find(x=>x[0]===ref);
+  if(!s)return null;
+  const kw=s[2];
+  let blank=String(s[0]);
+  try{blank=blank.replace(new RegExp('\\b'+kw+'\\b','i'),'____');}catch(e){blank=blank.replace(kw,'____');}
+  const opts=qOpts(kw,3);
+  return {id:'s:'+ref,kind:'s',ref:ref,q:blank,sub:s[1],o:opts,a:opts.indexOf(kw),say:s[0]};
+}
+function qLesson(k,idx){
+  const L=C[k].pool()[idx];
+  if(!L||!L.q)return null;
+  return {id:'c:'+k+':'+idx,kind:'c',ref:k+':'+idx,q:L.q.q,o:L.q.o.slice(),a:L.q.a,sub:'知识课 · '+L.t};
+}
+function qOf(e){
+  if(!e)return null;
+  if(e.kind==='w')return qWord(e.ref);
+  if(e.kind==='s')return qSent(e.ref);
+  if(e.kind==='c'){const p=String(e.ref).split(':');return qLesson(p[0],+p[1]);}
+  return null;
+}
+
+/* 每周至少一次：距上次考试满 7 天就算该考了 */
+function examDue(){const e=S.exam||{};return !e.last||diffDays(e.last,today())>=7;}
+function examLeft(){const e=S.exam||{};if(!e.last)return 0;return Math.max(0,7-diffDays(e.last,today()));}
+
+function buildExam(){
+  const qs=[],used={};
+  const seen=Object.keys(S.seen||{});
+  const sent=Object.keys(S.sent||{});
+  const wl=seen.length?seen.slice():allWords().slice(0,20).map(x=>x[0]);
+  const sl=sent.length?sent.slice():DAILY_SENTENCES.slice(0,5).map(x=>x[0]);
+  // 错题优先出题（最多 3 道）
+  wbList().filter(e=>e.kind==='w').slice(0,2).forEach(e=>{const q=qWord(e.ref);if(q&&!used[q.id]){qs.push(q);used[q.id]=1;}});
+  wbList().filter(e=>e.kind==='s').slice(0,1).forEach(e=>{const q=qSent(e.ref);if(q&&!used[q.id]){qs.push(q);used[q.id]=1;}});
+  let guard=0;
+  while(qs.length<9&&guard++<400){
+    if(Math.random()<0.45&&sl.length){
+      const q=qSent(sl[rnd(sl.length)]);
+      if(q&&!used[q.id]){qs.push(q);used[q.id]=1;}
+    }else if(wl.length){
+      const q=qWord(wl[rnd(wl.length)]);
+      if(q&&!used[q.id]){qs.push(q);used[q.id]=1;}
+    }
+  }
+  const eng=shuffle(qs).slice(0,9);
+  // 剩下 10% 出一道理科课程题（已学过的课）
+  const cands=[];
+  ['ai','fit','fin'].forEach(k=>{
+    const pool=C[k].pool(),upto=Math.min(lessonIdx(k),pool.length-1);
+    for(let i=0;i<=upto;i++)if(pool[i]&&pool[i].q)cands.push([k,i]);
+  });
+  let lp=null;
+  if(cands.length){const c=cands[rnd(cands.length)];lp=qLesson(c[0],c[1]);}
+  if(!lp){['ai','fit','fin'].forEach(k=>{if(!lp){const q=qLesson(k,lessonIdx(k));if(q)lp=q;}});}
+  if(lp)eng.push(lp);
+  return eng;
+}
+
+let exam=null;
+function startExam(){const qs=buildExam();if(!qs.length){toast('还没有可考的内容，先学几节');return;}exam={qs:qs,i:0,right:0,wrong:[],picked:-1,done:false};go('exam');}
+
+function viewExam(){
+  if(!exam){
+    const e=S.exam||{},hist=(e.history||[]).slice(-6).sort((a,b)=>a.d<b.d?1:(a.d>b.d?-1:0)).slice(0,4);
+    return `
+    <div class="card" style="background:linear-gradient(135deg,rgba(91,108,255,.09),rgba(139,92,246,.09));border:1px solid rgba(91,108,255,.15)">
+      <div class="row"><div style="flex:1"><div class="tiny muted">每周一次 · 覆盖学过的内容</div>
+      <div class="bold" style="font-size:16px;margin-top:6px">${e.last?('上次考试 '+e.last.slice(5).replace('-','/')+' · '+e.score+' 分'):'还没考过试'}</div></div>
+      <span class="pill pri">${examDue()?'该考了':'已达标'}</span></div>
+      <div class="tiny muted" style="margin-top:10px;line-height:1.7">题型构成：英语 90%（已学的单词与句子）+ 其他课程 10%。答错的题会自动进入错题本，可以马上做「错误练习」消掉。</div>
+      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn btn-main" id="startExam">开始考试（10 题）</button></div>
+    </div>
+    ${hist.length?`<h2 class="sec">最近成绩</h2><div class="card" style="padding:4px 16px">
+      ${hist.map(h=>`<div class="wrow" style="cursor:default"><div style="flex:1"><div class="sm" style="font-weight:600">${h.d.slice(5).replace('-','/')}</div><div class="tiny muted">${h.right}/${h.total} 题</div></div><div class="bold" style="color:${h.score>=60?'var(--ok)':'var(--bad)'}">${h.score} 分</div></div>`).join('')}
+    </div>`:''}
+    <div class="card" style="background:rgba(91,108,255,.06);border:1px solid rgba(91,108,255,.18)"><div class="tiny muted" style="line-height:1.7">建议每周固定一次：考完把错题清掉，下一周再考一次，看看哪些知识点真的稳了。</div></div>`;
+  }
+  if(exam.done){
+    const total=exam.qs.length,score=Math.round(exam.right/Math.max(1,total)*100);
+    return `
+    <div class="card" style="text-align:center;padding:24px 18px">
+      <div class="tiny muted">本次成绩</div>
+      <div style="font-size:44px;font-weight:800;margin-top:6px;color:${score>=60?'var(--pri)':'var(--bad)'}">${score}<span style="font-size:16px"> 分</span></div>
+      <div class="sm" style="margin-top:6px">答对 ${exam.right} / ${total} 题</div>
+      <div class="tiny muted" style="margin-top:10px;line-height:1.7">${exam.wrong.length?exam.wrong.length+' 道错题已进入错题本，建议现在就做一次错误练习':(score===100?'全对，这组内容已经稳了':'没有错题，继续保持')}</div>
+    </div>
+    ${exam.wrong.length?`<h2 class="sec">本次错题</h2><div class="card" style="padding:4px 16px">
+      ${exam.wrong.map(w=>`<div class="wrow" style="cursor:default"><div style="flex:1"><div class="sm" style="font-weight:600">${w.q}</div><div class="tiny muted" style="margin-top:3px">正确答案：${w.o[w.a]}${w.my!==undefined&&w.my>=0?' · 你选了：'+w.o[w.my]:''}</div></div></div>`).join('')}
+    </div>`:''}
+    <div class="row" style="gap:10px;margin-top:14px">
+      ${exam.wrong.length?'<button class="btn btn-main" id="examToWrong" style="flex:1">错误练习</button>':''}
+      <button class="btn ${exam.wrong.length?'btn-soft':'btn-main'}" id="examAgain" style="flex:1">再考一次</button>
+    </div>
+    <button class="btn btn-ghost" id="examBack" style="width:100%;margin-top:10px">回今日</button>`;
+  }
+  const q=exam.qs[exam.i],picked=exam.picked,answered=picked>=0;
+  return `
+  <div class="row" style="margin-bottom:12px">
+    <div class="tiny muted">考试 · 第 ${exam.i+1} / ${exam.qs.length} 题</div><div class="spacer"></div>
+    <div class="tiny muted">英语 90% · 其他 10%</div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:8px"><span class="lv">${q.kind==='c'?'知识课':(q.kind==='s'?'句子':'单词')}</span></div>
+    <div class="sm" style="font-size:16px;font-weight:700;line-height:1.6">${q.q}</div>
+    ${q.sub?`<div class="tiny muted" style="margin-top:6px">${q.sub}</div>`:''}
+    ${q.say?`<button class="btn btn-soft btn-sm" data-say="${q.say.replace(/"/g,'')}" style="margin-top:12px">🔊 听一遍</button>`:''}
+    <div id="opts" style="margin-top:14px;${answered?'pointer-events:none':''}">
+      ${q.o.map((o,i)=>{
+        let cls='opt';
+        if(answered){if(i===q.a)cls+=' ok';else if(i===picked)cls+=' no';}
+        return `<button class="${cls}" data-eq="${i}">${String.fromCharCode(65+i)}. ${o}</button>`;
+      }).join('')}
+    </div>
+    <div class="hint" id="hint" style="text-align:left;margin-top:6px">${answered?(picked===q.a?'<span class="res-ok">答对了 ✓</span>':'<span class="res-bad">答错了</span> 正确答案是 '+String.fromCharCode(65+q.a)):''}</div>
+  </div>
+  ${answered?`<button class="btn btn-main" id="nextQ" style="width:100%">${exam.i<exam.qs.length-1?'下一题':'看成绩'}</button>`:''}`;
+}
+
+let wq=null;
+function startWrong(){
+  const list=wbList();
+  if(!list.length){toast('错题本是空的');return;}
+  wq={ids:list.map(e=>e.id),i:0,fixed:0,leftWrong:0,picked:-1,done:false};
+  go('wrong');
+}
+function viewWrong(){
+  if(!wq){
+    return `<div class="card" style="text-align:center;padding:24px">
+      <div style="font-size:34px">📕</div>
+      <div class="bold" style="margin-top:10px">错题练习</div>
+      <div class="tiny muted" style="margin-top:8px;line-height:1.7">每次答对一道，它就会从错题本里消失。答错的会保留，下次继续考。</div>
+      <button class="btn btn-main" id="startWrong" style="margin-top:16px;width:100%">开始复习（${wbCount()} 道）</button>
+    </div>`;
+  }
+  if(wq.done){
+    return `<div class="card" style="text-align:center;padding:24px">
+      <div style="font-size:34px">${wq.fixed?'✨':'📕'}</div>
+      <div class="bold" style="margin-top:10px">消除 ${wq.fixed} 道，剩 ${wbCount()} 道</div>
+      <div class="tiny muted" style="margin-top:8px;line-height:1.7">${wbCount()?'还错的题留在错题本里，过一会儿再来一遍印象更深。':'错题本清空了，这次真的很稳。'}</div>
+      <div class="row" style="gap:10px;margin-top:16px">
+        ${wbCount()?'<button class="btn btn-main" id="startWrong" style="flex:1">再来一轮</button>':''}
+        <button class="btn ${wbCount()?'btn-ghost':'btn-main'}" id="wrongBack" style="flex:1">回今日</button>
+      </div>
+    </div>`;
+  }
+  // 边复习边消除会让后面的 id 失效，用循环跳过，避免递归把栈撑爆
+  const startI=wq.i;
+  let e=null,q=null;
+  while(wq.i<wq.ids.length){
+    const cand=WB()[wq.ids[wq.i]];
+    const cq=cand?qOf(cand):null;
+    if(cand&&cq){e=cand;q=cq;break;}
+    wq.i++;
+  }
+  if(!e||!q){wq.done=true;return viewWrong();}
+  // 上一题答对后被删掉、自动跳到下一题时，必须清掉已选状态，否则新题会带着上一题的判定显示「又错了」
+  if(wq.i!==startI)wq.picked=-1;
+  // 同一道错题在整轮里只生成一次题面，避免每次 render 重新抽词导致选项跳动
+  if(!wq.cur||wq.cur.id!==wq.ids[wq.i])wq.cur={id:wq.ids[wq.i],q:q};
+  q=wq.cur.q;
+  const picked=wq.picked,answered=picked>=0;
+  return `
+  <div class="row" style="margin-bottom:12px">
+    <div class="tiny muted">错题练习 · 第 ${wq.i+1} / ${wq.ids.length} 道</div><div class="spacer"></div>
+    <div class="tiny muted">错 ${e.n||1} 次</div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:8px"><span class="lv">${q.kind==='c'?'知识课':(q.kind==='s'?'句子':'单词')}</span></div>
+    <div class="sm" style="font-size:16px;font-weight:700;line-height:1.6">${q.q}</div>
+    ${q.sub?`<div class="tiny muted" style="margin-top:6px">${q.sub}</div>`:''}
+    ${q.say?`<button class="btn btn-soft btn-sm" data-say="${q.say.replace(/"/g,'')}" style="margin-top:12px">🔊 听一遍</button>`:''}
+    <div id="opts" style="margin-top:14px;${answered?'pointer-events:none':''}">
+      ${q.o.map((o,i)=>{
+        let cls='opt';
+        if(answered){if(i===q.a)cls+=' ok';else if(i===picked)cls+=' no';}
+        return `<button class="${cls}" data-wq="${i}">${String.fromCharCode(65+i)}. ${o}</button>`;
+      }).join('')}
+    </div>
+    <div class="hint" id="hint" style="text-align:left;margin-top:6px">${answered?(picked===q.a?'<span class="res-ok">答对了 ✓</span> 已从错题本移除':'<span class="res-bad">又错了</span> 正确答案是 '+String.fromCharCode(65+q.a)):''}</div>
+  </div>
+  ${answered?`<button class="btn btn-main" id="nextWq" style="width:100%">${wq.i<wq.ids.length-1?'下一道':'完成'}</button>`:''}`;
+}
 /* ============ 我的 ============ */
 function viewMe(){
   const g=GH();
   const seen=Object.keys(S.seen).length;
   const sentN=Object.keys(S.sent||{}).length;
-  const wrongN=Object.keys(S.wrong).length;
+  const wbAll=wbList();
+  const wrongN=wbAll.length;
   const days=Object.keys(S.daily).filter(d=>{
     const r=S.daily[d];return r&&(r.enDone||r.aiDone||r.fitDone||r.finDone||Object.keys(r.w||{}).length>=8||Object.keys(r.s||{}).length>=5);
   }).length;
@@ -960,9 +1203,36 @@ function viewMe(){
       </div>`).join('')}
   </div>
 
-  <h2 class="sec">错词本（${wrongN}）</h2>
+  <h2 class="sec">考试（每周至少一次）</h2>
   <div class="card">
-    ${wrongN?Object.keys(S.wrong).slice(0,20).map(k=>`<div class="wrow" style="cursor:default"><div style="flex:1"><div class="wword" style="font-size:15px">${S.wrong[k]}</div><div class="tiny muted">你写成了：${k}</div></div><button class="snd" data-say="${S.wrong[k]}">🔊</button></div>`).join(''):'<div class="tiny muted">还没有错词，默写时拼错的词会自动收集到这里。</div>'}
+    <div class="row">
+      <div style="flex:1;min-width:0">
+        <div class="bold sm">${(S.exam&&S.exam.last)?('上次 · '+(S.exam.last.slice(5).replace('-','/'))+' · '+(S.exam.score||0)+' 分'):'还没考过'}</div>
+        <div class="tiny muted" style="margin-top:3px">${examDue()?'本周还没考试，建议今天做一套':'本周已达标，距下次考试还有 '+examLeft()+' 天'}</div>
+      </div>
+      <button class="btn btn-soft btn-sm" data-go="exam">去考试</button>
+    </div>
+    <div class="tiny muted" style="margin-top:10px;line-height:1.7">10 题：英语 90%（已学的单词和句子）+ 其他课程 10%。答错的自动进错题本。</div>
+  </div>
+
+  <h2 class="sec">错题本（${wrongN}）</h2>
+  <div class="card" style="padding:4px 16px">
+    ${wrongN?wbAll.map(e=>{
+      const label=e.kind==='w'?(e.ref||e.label):(e.kind==='s'?(e.ref||'').slice(0,42)+(String(e.ref||'').length>42?'…':''):(e.label||'知识课'));
+      const tag=e.kind==='w'?'单词':(e.kind==='s'?'句子':'课程');
+      return `<div class="wrow" style="cursor:default">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:14.5px;font-weight:600;line-height:1.5">${label}</div>
+          <div class="tiny muted" style="margin-top:3px">${tag} · 错 ${e.n||1} 次</div>
+        </div>
+        ${e.kind==='w'?`<button class="snd" data-say="${e.ref}">🔊</button>`:''}
+        <button class="snd" data-wd="${e.id}">✕</button>
+      </div>`;
+    }).join(''):'<div class="tiny muted" style="padding:12px 0">还没有错题。默写拼错、考试答错都会自动收集到这里。</div>'}
+    ${wrongN?`<div class="row" style="padding:12px 0;gap:8px">
+      <button class="btn btn-soft btn-sm" id="wbReview" style="flex:1">开始错误复习</button>
+      <button class="btn btn-ghost btn-sm" id="wbClear">清空</button>
+    </div>`:''}
   </div>
 
   <h2 class="sec">发音设置</h2>
@@ -1038,6 +1308,63 @@ function bindView(){
   });
   const mkEnd=$('#view').querySelector('[data-mkend]');
   if(mkEnd)mkEnd.onclick=()=>{makeup=null;enMode='list';render();toast('回到今日学习');};
+
+  // ===== 考试 =====
+  const se=$('#startExam'); if(se)se.onclick=()=>startExam();
+  const ea=$('#examAgain'); if(ea)ea.onclick=()=>{exam=null;startExam();};
+  const etw=$('#examToWrong'); if(etw)etw.onclick=()=>{exam=null;startWrong();};
+  const eb=$('#examBack'); if(eb)eb.onclick=()=>{exam=null;go('today');};
+  $('#view').querySelectorAll('[data-eq]').forEach(n=>n.onclick=()=>{
+    if(!exam||exam.picked>=0)return;
+    const i=+n.dataset.eq,q=exam.qs[exam.i];
+    exam.picked=i;
+    if(i===q.a)exam.right++;
+    else{
+      exam.wrong.push({q:q.q,o:q.o,a:q.a,my:i});
+      wbAdd(q.kind,q.ref,q.sub||'');
+    }
+    render();
+  });
+  const nq=$('#nextQ');
+  if(nq)nq.onclick=()=>{
+    if(!exam)return;
+    if(exam.i<exam.qs.length-1){exam.i++;exam.picked=-1;render();return;}
+    exam.done=true;
+    const total=exam.qs.length,score=Math.round(exam.right/Math.max(1,total)*100);
+    S.exam=S.exam||{};
+    S.exam.last=today();S.exam.score=score;
+    S.exam.history=(S.exam.history||[]).concat([{d:today(),total:total,right:exam.right,score:score}]).slice(-60);
+    D().examDone=true;save();render();
+    toast('考试完成 · '+score+' 分');
+  };
+
+  // ===== 错题练习 =====
+  const sw=$('#startWrong'); if(sw)sw.onclick=()=>{wq=null;startWrong();};
+  const wb2=$('#wrongBack'); if(wb2)wb2.onclick=()=>{wq=null;go('today');};
+  $('#view').querySelectorAll('[data-wq]').forEach(n=>n.onclick=()=>{
+    if(!wq||wq.picked>=0)return;
+    const i=+n.dataset.wq,id=wq.ids[wq.i],e=WB()[id];
+    if(!e)return;
+    const q=(wq.cur&&wq.cur.id===id)?wq.cur.q:qOf(e); if(!q)return;
+    wq.picked=i;
+    if(i===q.a){wbDel(id);wq.fixed++;toast('答对了，已从错题本消除 ✓');}
+    else{wbAdd(e.kind,e.ref,e.label||'');}
+    render();
+  });
+  const nw=$('#nextWq');
+  if(nw)nw.onclick=()=>{
+    if(!wq)return;
+    if(wq.i<wq.ids.length-1){wq.i++;wq.picked=-1;render();return;}
+    wq.done=true;render();
+  };
+  $('#view').querySelectorAll('[data-wd]').forEach(n=>n.onclick=(e)=>{
+    e.stopPropagation();
+    wbDel(n.dataset.wd);render();toast('已从错题本移除');
+  });
+  const wbR=$('#wbReview'); if(wbR)wbR.onclick=()=>{wq=null;startWrong();};
+  const wbC=$('#wbClear'); if(wbC)wbC.onclick=()=>{
+    S.wb={};save();render();toast('错题本已清空');
+  };
   const lgAll=$('#view').querySelector('[data-lgskipall]');
   if(lgAll)lgAll.onclick=(e)=>{
     e.stopPropagation();
@@ -1208,7 +1535,7 @@ function bindView(){
         setTimeout(()=>{if(writingIdx<list.length-1){writingIdx++;render();}},900);
       }else{
         hint.innerHTML='<span class="res-bad">拼写不对</span> 正确写法是 <b>'+w[0]+'</b>';
-        S.wrong[v]=w[0];save();
+        S.wrong[v]=w[0];wbAdd('w',w[0]);save();
       }
     };
     $('#checkW').onclick=check;
@@ -1279,6 +1606,7 @@ function bindView(){
       }else{
         b.classList.add('no');
         opts.querySelectorAll('.opt')[L.q.a].classList.add('ok');
+        wbAdd('c',k+':'+lessonIdx(k),L.t);
         $('#hint').innerHTML='<span class="res-bad">再想想</span> 正确答案是 '+String.fromCharCode(65+L.q.a)+'，点一下正确选项即可完成';
       }
     });
